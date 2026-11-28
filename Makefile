@@ -16,11 +16,15 @@ $(BIN_D): $(DAEMON_SRC)
 $(BIN_C): $(CLIENT_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
 
-test: all
+jobtable-test: tests/jobtable_test.c src/jobtable.c
+	$(CC) $(CFLAGS) -o jobtable-test $^ -pthread
+	./jobtable-test
+
+test: all jobtable-test
 	@echo "TODO(Track E): run tests/recovery_test.sh"
 	@sh tests/recovery_test.sh || true
 
 clean:
-	rm -f $(BIN_D) $(BIN_C) *.o
+	rm -f $(BIN_D) $(BIN_C) jobtable-test *.o
 
-.PHONY: all test clean
+.PHONY: all test jobtable-test clean
