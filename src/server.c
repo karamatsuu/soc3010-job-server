@@ -4,8 +4,76 @@
 #include "scheduler.h"
 
 #include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+static int write_all(int fd, const char *buf, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, buf + sent, len - sent);
+        if (n <= 0) {
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static int send_line(int fd, const char *line)
+{
+    size_t len = strlen(line);
+    if (write_all(fd, line, len) < 0) {
+        return -1;
+    }
+    return write_all(fd, "\n", 1);
+}
+
+static int send_end(int fd)
+{
+    return write_all(fd, ".\n", 2);
+}
+
+static ssize_t read_line(int fd, char *buf, size_t cap)
+{
+    size_t len = 0;
+    while (len + 1 < cap) {
+        char c;
+        ssize_t n = read(fd, &c, 1);
+        if (n <= 0) {
+            return len == 0 ? n : (ssize_t)len;
+        }
+        if (c == '\n') {
+            break;
+        }
+        if (c != '\r') {
+            buf[len++] = c;
+        }
+    }
+    buf[len] = '\0';
+    return (ssize_t)len;
+}
+
+static void dispatch_request(int fd, const char *line)
+{
+    (void)line;
+    send_line(fd, "ERR unknown command");
+    send_end(fd);
+}
+
+static void handle_client(int fd)
+{
+    char line[4096];
+    for (;;) {
+        ssize_t n = read_line(fd, line, sizeof(line));
+        if (n <= 0) {
+            break;
+        }
+        dispatch_request(fd, line);
+    }
+}
 
 static int create_listener(int port)
 {
@@ -61,6 +129,7 @@ int server_run(const char *journal_path, int port)
         if (client_fd < 0) {
             continue;
         }
+        handle_client(client_fd);
         close(client_fd);
     }
 
