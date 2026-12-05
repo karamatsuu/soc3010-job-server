@@ -84,3 +84,22 @@ For every job the journal must contain a `SUBMIT` **before** any `START`, and a
 line; `journal_next()` drops it, so replay is always consistent. Write the
 journal record **before** acting (true write-ahead logging): log `START` and
 `fsync` *before* the `exec`, log `EXIT` *before* you report completion.
+
+### Replay rules and recovery policy (Track D, `src/recovery.c`)
+
+- `apply()` replays records **in journal order** through the job table's own
+  state machine. A record that is malformed or would be an illegal transition
+  (e.g. `EXIT` before `START`, a second `SUBMIT` for an id) is skipped with a
+  message on stderr; it changes nothing. Fields are separated by exactly one
+  space; `SUBMIT`'s `<cmd...>` is the rest of the line, byte for byte.
+- `EXIT` with `exit_status` 0 → `DONE`, anything else → `FAILED`.
+- **Jobs left `RUNNING`** (the server died while they ran): when the restarted
+  server opens the journal for writing (`recovery_open`, after replay), each
+  one gets an `EXIT <jobid> -1 <now>` record, journaled and applied like any
+  other, so it ends `FAILED` with exit status **-1 = "lost in a crash"**
+  (`RECOVERY_EXIT_LOST`). Writers must never journal -1 for a real exit. Such
+  jobs are not re-queued (the command may already have had side effects, and
+  there is no `RUNNING → QUEUED` step) and the old child is not killed (it is
+  no longer our child and its pid may have been reused). `QUEUED` jobs simply
+  wait to be scheduled again.
+- `SUBMIT` carries no timestamp, so a replayed job has `submit_ts = 0`.
