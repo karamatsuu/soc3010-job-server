@@ -11,3 +11,4 @@ jobs.log
 .idea/
 *.swp
 .DS_Store
+recovery-check
