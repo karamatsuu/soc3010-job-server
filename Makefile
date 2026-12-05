@@ -16,11 +16,23 @@ $(BIN_D): $(DAEMON_SRC)
 $(BIN_C): $(CLIENT_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
 
-test: all
+jobtable-test: tests/jobtable_test.c src/jobtable.c
+	$(CC) $(CFLAGS) -o jobtable-test $^ -pthread
+	./jobtable-test
+
+# Track D: unit tests for src/recovery.c, then kill -9 / restart rounds.
+recovery-check: tests/recovery_check.c src/recovery.c src/jobtable.c
+	$(CC) $(CFLAGS) -o $@ $^ -pthread
+
+recovery-test: recovery-check
+	./recovery-check selftest 2>/dev/null
+	sh tests/recovery_crash_test.sh ./recovery-check
+
+test: all jobtable-test recovery-test
 	@echo "TODO(Track E): run tests/recovery_test.sh"
 	@sh tests/recovery_test.sh || true
 
 clean:
-	rm -f $(BIN_D) $(BIN_C) *.o
+	rm -f $(BIN_D) $(BIN_C) jobtable-test recovery-check *.o
 
-.PHONY: all test clean
+.PHONY: all test jobtable-test recovery-test clean
