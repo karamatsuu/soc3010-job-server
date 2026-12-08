@@ -1,185 +1,180 @@
-/* jobtable.c - Track B. In-memory job table + state machine.
- *
- * Thread-safe store of Job records keyed by job id (chained hash table under a
- * single mutex). Pointers returned by jobtable_insert/jobtable_find stay valid
- * for the life of the table (jobs are never removed), so callers may hold them.
- *
- * Recovery-safe id generation: jobtable_new_id() hands out T<seq>-0 ids, and
- * jobtable_insert() bumps the sequence past any explicit id it is given, so ids
- * replayed from the journal at startup never collide with ids minted after.
- *
- * See include/jobtable.h and docs/PROTOCOL.md section 1.
+/* jobtable.c - jobs[n] for id T<TEAM>-<n>, changed only by apply().
+ *     SUBMIT T11-7 10 0 sort big.txt      (id, timeout, priority, command)
+ *     STATE T11-7 DONE 0                  (id, new state)
  */
 #include "jobtable.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define NBUCKETS 1024
+pthread_mutex_t table_lock    = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t  table_changed = PTHREAD_COND_INITIALIZER;
 
-typedef struct node {
-    Job          job;
-    struct node *next;
-} node;
+static Job **jobs;
+static int   cap;
+static int   top;               /* highest n seen */
 
-static node           *buckets[NBUCKETS];
-static pthread_mutex_t  lock = PTHREAD_MUTEX_INITIALIZER;
-static long             next_seq = 1;
-static int             initialized = 0;
-
-/* ---- helpers (call with lock held) ---- */
-
-static unsigned hash(const char *s)
+static int skip(const char *line, const char *why)
 {
-    unsigned h = 2166136261u;            /* FNV-1a */
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
-    return h & (NBUCKETS - 1);
+    fprintf(stderr, "apply: skipped (%s): %.100s\n", why, line);
+    return -1;
 }
 
-static node *find_node(const char *id)
+int id_parse(const char *id, int *n)
 {
-    for (node *n = buckets[hash(id)]; n; n = n->next)
-        if (strcmp(n->job.id, id) == 0)
-            return n;
-    return NULL;
-}
+    char prefix[16];
+    size_t plen;
+    const char *d;
+    long v = 0;
 
-/* Keep the id generator ahead of any explicitly inserted id of the form
- * "T<number>-...". Safe to call with a non-matching id (no effect). */
-static void bump_seq_past(const char *id)
-{
-    if (id[0] != 'T') return;
-    char *end;
-    long v = strtol(id + 1, &end, 10);
-    if (end != id + 1 && v >= next_seq)
-        next_seq = v + 1;
-}
-
-/* Is QUEUED/RUNNING/... -> next a legal transition? */
-static int legal_transition(job_state cur, job_state next)
-{
-    switch (cur) {
-    case JOB_QUEUED:  return next == JOB_RUNNING || next == JOB_CANCELLED;
-    case JOB_RUNNING: return next == JOB_DONE || next == JOB_FAILED ||
-                             next == JOB_CANCELLED;
-    default:          return 0;          /* DONE/FAILED/CANCELLED are terminal */
-    }
-}
-
-/* ---- public API ---- */
-
-const char *job_state_name(job_state s)
-{
-    switch (s) {
-    case JOB_QUEUED:    return "QUEUED";
-    case JOB_RUNNING:   return "RUNNING";
-    case JOB_DONE:      return "DONE";
-    case JOB_FAILED:    return "FAILED";
-    case JOB_CANCELLED: return "CANCELLED";
-    default:            return "UNKNOWN";
-    }
-}
-
-int jobtable_init(void)
-{
-    pthread_mutex_lock(&lock);
-    memset(buckets, 0, sizeof buckets);
-    next_seq = 1;
-    initialized = 1;
-    pthread_mutex_unlock(&lock);
-    return 0;
-}
-
-void jobtable_destroy(void)
-{
-    pthread_mutex_lock(&lock);
-    for (int i = 0; i < NBUCKETS; i++) {
-        node *n = buckets[i];
-        while (n) { node *nx = n->next; free(n); n = nx; }
-        buckets[i] = NULL;
-    }
-    initialized = 0;
-    pthread_mutex_unlock(&lock);
-}
-
-void jobtable_new_id(char *out)
-{
-    pthread_mutex_lock(&lock);
-    long seq = next_seq++;
-    pthread_mutex_unlock(&lock);
-    snprintf(out, 32, "T%ld-0", seq);
-}
-
-Job *jobtable_insert(const char *id, int priority, int nice,
-                     const char *cmd, long submit_ts)
-{
-    if (!id || !cmd) return NULL;
-
-    pthread_mutex_lock(&lock);
-
-    node *existing = find_node(id);
-    if (existing) {                      /* duplicate id (e.g. replayed): idempotent */
-        pthread_mutex_unlock(&lock);
-        return &existing->job;
-    }
-
-    node *n = calloc(1, sizeof *n);
-    if (!n) { pthread_mutex_unlock(&lock); return NULL; }
-
-    snprintf(n->job.id,  sizeof n->job.id,  "%s", id);
-    snprintf(n->job.cmd, sizeof n->job.cmd, "%s", cmd);
-    n->job.priority    = priority;
-    n->job.nice        = nice;
-    n->job.state       = JOB_QUEUED;
-    n->job.pid         = 0;
-    n->job.exit_status = 0;
-    n->job.submit_ts   = submit_ts;
-    n->job.start_ts    = 0;
-    n->job.end_ts      = 0;
-
-    unsigned b = hash(id);
-    n->next = buckets[b];
-    buckets[b] = n;
-
-    bump_seq_past(id);
-
-    pthread_mutex_unlock(&lock);
-    return &n->job;
-}
-
-Job *jobtable_find(const char *id)
-{
-    if (!id) return NULL;
-    pthread_mutex_lock(&lock);
-    node *n = find_node(id);
-    pthread_mutex_unlock(&lock);
-    return n ? &n->job : NULL;
-}
-
-int jobtable_set_state(const char *id, job_state next)
-{
-    if (!id) return -1;
-    pthread_mutex_lock(&lock);
-    node *n = find_node(id);
-    if (!n || !legal_transition(n->job.state, next)) {
-        pthread_mutex_unlock(&lock);
+    plen = (size_t)snprintf(prefix, sizeof prefix, "T%d-", TEAM);
+    if (strncmp(id, prefix, plen) != 0)
         return -1;
+    d = id + plen;
+    if (*d < '1' || *d > '9')           /* no "", no "0", no leading zeros */
+        return -1;
+    for (; *d; d++) {
+        if (*d < '0' || *d > '9')
+            return -1;
+        v = v * 10 + (*d - '0');
+        if (v > MAX_JOBS)
+            return -1;
     }
-    n->job.state = next;
-    pthread_mutex_unlock(&lock);
+    *n = (int)v;
     return 0;
 }
 
-/* Iterates under the lock, so `cb` must NOT call back into jobtable_* (that
- * would deadlock). cb returns 0 to continue, non-zero to stop early. */
-void jobtable_foreach(int (*cb)(const Job *, void *), void *ctx)
+const char *job_id(const Job *j, char *buf, size_t size)
 {
-    if (!cb) return;
-    pthread_mutex_lock(&lock);
-    for (int i = 0; i < NBUCKETS; i++)
-        for (node *n = buckets[i]; n; n = n->next)
-            if (cb(&n->job, ctx) != 0) { pthread_mutex_unlock(&lock); return; }
-    pthread_mutex_unlock(&lock);
+    snprintf(buf, size, "T%d-%d", TEAM, j->n);
+    return buf;
+}
+
+Job *job_at(int n)
+{
+    return (n >= 1 && n <= top) ? jobs[n] : NULL;
+}
+
+Job *job_find(const char *id)
+{
+    int n;
+
+    return id_parse(id, &n) == 0 ? job_at(n) : NULL;
+}
+
+int job_count(void)  { return top; }
+int job_next_n(void) { return top + 1; }
+
+int legal_transition(jstate from, jstate to)
+{
+    switch (from) {
+    case ST_QUEUED:
+        return to == ST_RUNNING || to == ST_CANCELLED;
+    case ST_RUNNING:
+        return to == ST_DONE || to == ST_KILLED || to == ST_CANCELLED ||
+               to == ST_QUEUED;
+    default:
+        return 0;                       /* final states never change */
+    }
+}
+
+static int next_field(const char **p, char *tok, size_t size)
+{
+    const char *s = *p;
+    const char *sp = strchr(s, ' ');
+    size_t n = sp ? (size_t)(sp - s) : strlen(s);
+
+    if (n == 0 || n >= size)
+        return -1;
+    memcpy(tok, s, n);
+    tok[n] = '\0';
+    *p = sp ? sp + 1 : s + n;
+    return 0;
+}
+
+static int make_room(int n)
+{
+    Job **bigger;
+    int newcap = cap ? cap : 64;
+
+    while (newcap <= n)
+        newcap *= 2;
+    if (newcap == cap)
+        return 0;
+    bigger = realloc(jobs, (size_t)newcap * sizeof *jobs);
+    if (bigger == NULL)
+        return -1;
+    memset(bigger + cap, 0, (size_t)(newcap - cap) * sizeof *jobs);
+    jobs = bigger;
+    cap = newcap;
+    return 0;
+}
+
+/* SUBMIT <id> <timeout> <priority> <cmd...> */
+static int apply_submit(const char *line, const char *p)
+{
+    char id[32], t[16], pr[16];
+    int n, timeout, priority;
+    Job *j;
+
+    if (next_field(&p, id, sizeof id) || next_field(&p, t, sizeof t) ||
+        next_field(&p, pr, sizeof pr) || *p == '\0')
+        return skip(line, "bad SUBMIT fields");
+    if (id_parse(id, &n) != 0)
+        return skip(line, "not one of our ids");
+    if (job_at(n) != NULL)
+        return skip(line, "id already submitted");
+    if (parse_int(t, 1, 86400 * 365, &timeout) != 0 ||
+        parse_int(pr, 0, 9, &priority) != 0)
+        return skip(line, "bad timeout or priority");
+    if (make_room(n) != 0 || (j = calloc(1, sizeof *j)) == NULL)
+        return skip(line, "out of memory");
+    if ((j->cmd = strdup(p)) == NULL) {
+        free(j);
+        return skip(line, "out of memory");
+    }
+    j->n = n;
+    j->timeout = timeout;
+    j->priority = priority;
+    j->state = ST_QUEUED;
+    j->code = 0;
+    j->worker = -1;
+    j->queued_at = time(NULL);
+    jobs[n] = j;
+    if (n > top)
+        top = n;                        /* new ids continue after this one */
+    return 0;
+}
+
+/* STATE <id> <state words> */
+static int apply_state(const char *line, const char *p)
+{
+    char id[32];
+    jstate st;
+    int code;
+    Job *j;
+
+    if (next_field(&p, id, sizeof id) != 0)
+        return skip(line, "bad STATE fields");
+    if ((j = job_find(id)) == NULL)
+        return skip(line, "unknown id");
+    if (state_parse(p, &st, &code) != 0)
+        return skip(line, "unknown state");
+    if (!legal_transition(j->state, st))
+        return skip(line, "illegal state change");
+    j->state = st;
+    j->code = code;
+    if (st == ST_QUEUED)
+        j->queued_at = time(NULL);
+    return 0;
+}
+
+int apply(const char *line)
+{
+    if (strncmp(line, "SUBMIT ", 7) == 0)
+        return apply_submit(line, line + 7);
+    if (strncmp(line, "STATE ", 6) == 0)
+        return apply_state(line, line + 6);
+    return skip(line, "unknown record");
 }
