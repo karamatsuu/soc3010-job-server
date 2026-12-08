@@ -103,3 +103,53 @@ journal record **before** acting (true write-ahead logging): log `START` and
   no longer our child and its pid may have been reused). `QUEUED` jobs simply
   wait to be scheduled again.
 - `SUBMIT` carries no timestamp, so a replayed job has `submit_ts = 0`.
+
+---
+
+## 4. Server <-> worker protocol (owned by the Worker component)
+
+The worker is a separate program (`./worker <server-host> <server-port> [K]`)
+that runs on a **different machine** from the server. It connects to the
+server itself, so the server needs no list of workers. One message per line,
+each ending in `\n`; both sides read in a loop with a buffer, because one
+`write` is not one `read`.
+
+| Direction        | Message                                   | Meaning |
+|------------------|-------------------------------------------|---------|
+| worker -> server | `HELLO <K>`                               | First line on the connection: the worker runs at most K jobs at once. Tells a worker apart from a client. |
+| server -> worker | `JOB <id> <timeout> <cmd>`                | Run this job. `<timeout>` is whole seconds, at least 1. `<cmd>` is the rest of the line, byte for byte, run as `/bin/sh -c "<cmd>"`. |
+| server -> worker | `CANCEL <id>`                             | Kill this job if it is running on this worker. |
+| worker -> server | `REPORT <id> <len> <state>` + `<len>` bytes | The job has finished. `<state>` is the rest of the line; exactly `<len>` bytes of captured output (stdout and stderr) follow the newline. |
+| worker -> server | `BUSY <id>`                               | Safety net: a `JOB` arrived but all K slots are full. The server puts the job back to QUEUED. A correct server never triggers it. |
+
+`<state>` in `REPORT` is one of (Details 1 §4.2, §5.3):
+
+- `DONE <code>` — the job exited by itself; `<code>` is its exit code
+  (`exit 3` -> `DONE 3`).
+- `KILLED TIMEOUT` — the worker killed it because its timeout expired.
+- `CANCELLED` — the worker killed it because of a `CANCEL`.
+- `KILLED SIGNAL <n>` — it died from signal `<n>` for any other reason. When
+  the worker itself gets SIGTERM it kills its jobs and reports
+  `KILLED SIGNAL 9`.
+
+Example: `REPORT T12-7 6 DONE 0\n` followed by the 6 bytes `hello\n`.
+
+The length comes **before** the state on purpose: a state can be several words
+(`KILLED TIMEOUT`, `DONE 3`), so the receiver takes it as the rest of the line
+with no extra parsing.
+
+There is no "started" message: the server marks a job RUNNING (and journals
+it) before it sends `JOB`.
+
+A `CANCEL` for a job the worker no longer has (it already finished) is
+ignored by the worker; answering `ALREADY FINISHED` to the client is the
+server's job.
+
+### What the server does for the worker
+
+- Counts free slots per worker and never sends more than K jobs to one worker.
+- Sends `CANCEL <id>` to the worker that runs the job.
+- On `REPORT`, writes the output to `out/<id>` **first**, then journals the
+  final state (Details 2 §2.3).
+- On `BUSY <id>`, and when a worker disconnects, puts that worker's jobs back
+  to QUEUED.
