@@ -1,55 +1,63 @@
 # soc3010-job-server
 
-A crash-safe **job server** for the SOC 3010 Operating Systems term project.
+SOC 3010 Operating Systems term project: a small distributed job runner.
+A client submits a shell command to the server over TCP; the server queues it
+and hands it to a worker, which runs it with `fork`/`exec` under `/bin/sh -c`,
+captures its output, enforces the timeout and reports the result. Every change
+of state is written to an append-only journal (`src/journal.h`, given, used
+unchanged) before it is applied, so a server killed with `kill -9` rebuilds its
+job table on restart.
 
-Clients submit shell jobs to a server over TCP; the server queues them, runs
-them with `fork`/`exec`, reaps them, and reports status. Every state change is
-written to an append-only **journal** (write-ahead log) and `fsync`'d, so if the
-server is killed mid-run it rebuilds its exact state on restart by replaying the
-journal. The journal layer is provided in
-[`include/journal.h`](include/journal.h) and is used **unchanged**.
+**Team 11** — job ids are `T11-1`, `T11-2`, … (`TEAM` in the `Makefile`).
 
-```
-client ──TCP──► server ──┬──► job table (in memory)
-                         ├──► scheduler ──► fork/exec ──► reap
-                         └──► journal.h (append + fsync)  ◄── replay on startup
-```
+**Team leader:** _TODO name_
 
-## Build & run
+| Component | Owner | Files |
+|-----------|-------|-------|
+| Protocol and client | temur023 | `src/proto.[ch]`, `src/client.c`, `docs/PROTOCOL.md` |
+| Scheduler and policy | _TODO name_ | `src/policy.[ch]`, dispatch in `src/server.c` |
+| Worker and limits | _TODO name_ | `src/worker.c` |
+| Durability and recovery | _TODO name_ | `src/jobtable.[ch]`, `src/recovery.[ch]`, `src/journal.h` |
+| Operations and report | temur023 | `Makefile`, `tests/`, `report.pdf`, `docs/report.html` |
+
+The same table is section 6 of `report.pdf`; keep the two in step.
+
+## Build and run
 
 ```bash
-make                       # builds the server and client
-./jobserver-daemon jobs.log 9000     # start server: journal file, port
-./jobserver submit 10 0 echo hello   # submit a job (priority 10, nice 0)
-./jobserver list
-./jobserver status T12-7
+make                                  # builds exactly: server worker client
+./server 5000 &                       # journal ./jobs.log, output ./out/<id>.out
+./worker 127.0.0.1 5000 2 &           # K = 2 jobs at once (default 1)
+./client 127.0.0.1 5000 submit "echo hello" 10      # prints T11-1
+./client 127.0.0.1 5000 status T11-1                # T11-1 DONE 0
+./client 127.0.0.1 5000 fetch T11-1                 # hello
+./client 127.0.0.1 5000 cancel T11-1                # T11-1 ALREADY FINISHED
+make clean
 ```
 
-## Repo layout
+`submit "<cmd>" <timeout> [priority]` takes a timeout in whole seconds (at
+least 1) and an optional priority 0–9 (default 0). Exit codes: 0 ok,
+1 already finished / not finished, 2 unknown id, 3 cannot connect.
+
+## Tests
+
+```bash
+make check                            # sh tests/check.sh: Details 1 §5.4 rows 1-12 + Details 2 row 13
+PORT=5055 sh tests/check.sh           # on macOS, where AirPlay holds port 5000
+make unit-test                        # job table, state machine, policy
+```
+
+`check.sh` starts from an empty `jobs.log` and `out/`, prints one PASS/FAIL line
+per row and keeps all logs in a temp directory.
+
+## Layout
 
 | Path | What |
 |------|------|
-| `include/journal.h` | **Given.** The write-ahead journal. Do not modify. |
-| `docs/PROTOCOL.md` | **Shared contracts:** Job struct, wire protocol, journal grammar. Read first. |
-| `PLAN.md` | **Team plan** — the five parallel tracks and who owns what. |
-| `src/` | Server, job table, scheduler, executor, recovery, client. |
-| `tests/` | Crash-recovery and protocol tests. |
-| `.github/ISSUES.md` | One ready-to-file issue per track. |
-
-## Working as a team (5 people)
-
-The work is split into five tracks that can go in parallel once the contracts in
-`docs/PROTOCOL.md` are frozen. Full detail in **[PLAN.md](PLAN.md)**:
-
-- **A — Server core & networking** — accept loop, protocol parsing, dispatch.
-- **B — Job table & data model** — the `Job` struct, the state machine (start here).
-- **C — Scheduler & executor** — pick jobs, `fork`/`exec`, reap children.
-- **D — Persistence & recovery** — journal every transition, replay on startup.
-- **E — Client, build & tests** — the CLI, Makefile, and the crash-recovery test.
-
-The graded core is **D**: kill the server mid-run, restart, and the state must
-match the journal.
-
-> **Note on the DB files:** the CMU 15-445 homework/quiz that were handed over
-> with this project are from a different course and are individual assignments,
-> so they are intentionally **not** in this public repo.
+| `src/server.c` | Accepts clients and workers on one port; job table, dispatch, journal. |
+| `src/worker.c` | Connects to the server, runs up to K jobs, kills by process group. |
+| `src/client.c` | One request, one answer, exit. |
+| `src/journal.h` | **Given.** Write-ahead journal. Do not modify. |
+| `docs/PROTOCOL.md` | Wire format and journal line format. |
+| `docs/report.html` | Source of `report.pdf`. |
+| `tests/` | `check.sh` (13 rows) and `unit_test.c`. |
