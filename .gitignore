@@ -1,11 +1,13 @@
 # Build artifacts
 jobserver
 jobserver-daemon
+/worker
 *.o
 *.out
 # Journal / runtime files
 *.log
 jobs.log
+out/
 # Editor / OS
 .vscode/
 .idea/
