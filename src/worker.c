@@ -37,7 +37,7 @@
 
 #define ID_MAX      64                   /* longest job id, with the '\0'  */
 #define LINE_MAX_IN 8192                 /* longest line from the server   */
-#define OUT_MAX     (16 * 1024 * 1024)   /* output kept per job; rest cut  */
+#define OUT_MAX     (1024 * 1024)        /* = server OUTPUT_LIMIT (proto.h); rest cut */
 #define SHUTDOWN_MS 1500                 /* stay well inside the 2 s limit */
 
 /* Why the worker killed a job. Checked BEFORE WIFSIGNALED when the job is
