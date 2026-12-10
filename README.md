@@ -18,7 +18,7 @@ job table on restart.
 | Scheduler and policy | Karamat Abatbaev (karamatsuu) | `src/policy.[ch]`, dispatch in `src/server.c` |
 | Worker and limits | Hojiakbar Xakimov (86Hoji) | `src/worker.c` |
 | Durability and recovery | Arslan Djemilov (arslan15114) | `src/jobtable.[ch]`, `src/recovery.[ch]`, `src/journal.h` |
-| Operations and report | Muxammadsodiq Akbarov (duwniy) | `Makefile`, `tests/`, `report.pdf`, `docs/report.html` |
+| Operations and report | Muxammadsodiq Akbarov (duwniy) | `Makefile`, `tests/`, `report.pdf` |
 
 The same table is section 6 of `report.pdf`; keep the two in step.
 
@@ -59,5 +59,4 @@ per row and keeps all logs in a temp directory.
 | `src/client.c` | One request, one answer, exit. |
 | `src/journal.h` | **Given.** Write-ahead journal. Do not modify. |
 | `docs/PROTOCOL.md` | Wire format and journal line format. |
-| `docs/report.html` | Source of `report.pdf`. |
 | `tests/` | `check.sh` (13 rows) and `unit_test.c`. |
