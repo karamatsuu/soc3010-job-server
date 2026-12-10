@@ -1,5 +1,12 @@
 # Team Plan — 5 Tracks
 
+> **Status (Track E PR):** the course PDFs (Details 1 §5, Details 2) fix the
+> programs as `server`, `worker` and `client`, with a worker process that
+> connects to the server. The code now follows them; the tracks below are kept
+> for history, with file lists updated. Ownership for grading uses the five
+> components of Details 1 — see the table in `README.md`. Wire and journal
+> formats: `docs/PROTOCOL.md`.
+
 This splits the job-server term project into **five tracks that can be worked in
 parallel** once the shared contracts in [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
 are agreed. Each track owns a set of files and a clear interface so people are
@@ -26,7 +33,7 @@ anyone's proposed change to these behind a PR.
 ---
 
 ## Track A — Server core & networking
-**Owner:** _Person 1_ · **Files:** `src/server.c`, `include/server.h`
+**Owner:** _Person 1_ · **Files:** `src/server.c`, `src/proto.[ch]`
 
 - The `main()` server loop: create the listening socket, accept connections,
   read one request line at a time, dispatch on the verb, write the response.
@@ -38,7 +45,7 @@ anyone's proposed change to these behind a PR.
 - **Done when:** a `telnet`/`nc` session can submit a job and get `OK <id>`.
 
 ## Track B — Job table & data model
-**Owner:** _Person 2_ · **Files:** `src/jobtable.c`, `include/jobtable.h`
+**Owner:** _Person 2_ · **Files:** `src/jobtable.[ch]`
 
 - Defines the `Job` struct and the in-memory table (hash map or array keyed by
   job id). Thread-safe (a mutex is fine for this scale).
@@ -51,7 +58,7 @@ anyone's proposed change to these behind a PR.
 - **Done when:** unit tests insert/find/transition jobs with no data races.
 
 ## Track C — Scheduler & executor
-**Owner:** _Person 3_ · **Files:** `src/scheduler.c`, `src/executor.c`, `include/scheduler.h`
+**Owner:** _Person 3_ · **Files:** `src/policy.[ch]` (scheduler), `src/worker.c` (executor)
 
 - **Scheduler:** pick the next `JOB_QUEUED` job by priority (ties → submit
   order). A worker thread or run loop that pulls jobs when a slot is free.
@@ -64,7 +71,7 @@ anyone's proposed change to these behind a PR.
 - **Done when:** submitting `echo hi` runs it and the job ends `DONE` with exit 0.
 
 ## Track D — Persistence & crash recovery
-**Owner:** _Person 4_ · **Files:** `src/recovery.c`, `include/recovery.h` · uses `include/journal.h` (given, unchanged)
+**Owner:** _Person 4_ · **Files:** `src/recovery.[ch]` · uses `src/journal.h` (given, unchanged)
 
 - Wrap `journal.h`: on every state change, append the matching journal line
   (section 3 of PROTOCOL.md) and ensure it is `fsync`'d before the actor

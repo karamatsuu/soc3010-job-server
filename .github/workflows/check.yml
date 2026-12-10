@@ -1,0 +1,30 @@
+# The grader runs on a fresh Ubuntu 22.04 / 24.04 with build-essential only.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: make builds exactly three executables
+        run: |
+          make
+          ls server worker client
+      - name: unit tests
+        run: make unit-test
+      - name: 13 rows (Details 1 §5.4 + Details 2 §4)
+        run: |
+          command -v nc || sudo apt-get install -y netcat-openbsd
+          sh tests/check.sh
+      - name: logs on failure
+        if: failure()
+        run: for f in /tmp/check.*/*.log; do echo "== $f"; tail -n 40 "$f"; done

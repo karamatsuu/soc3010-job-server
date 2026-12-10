@@ -1,38 +1,36 @@
-# Makefile - Track E owns this. Builds the daemon and the client.
-CC      := cc
-CFLAGS  := -std=c11 -Wall -Wextra -Iinclude -g
-BIN_D   := jobserver-daemon
-BIN_C   := jobserver
+# SOC 3010 term project, team 11. `make` builds exactly: server worker client
+CC       = gcc
+TEAM     = 11
+CPPFLAGS = -DTEAM=$(TEAM)
+CFLAGS   = -Wall -Wextra -g -O2
+LDLIBS   = -pthread
 
-DAEMON_SRC := src/main.c src/server.c src/jobtable.c src/scheduler.c \
-              src/executor.c src/recovery.c
-CLIENT_SRC := src/client.c
+SERVER_SRC = src/server.c src/jobtable.c src/recovery.c src/policy.c src/proto.c
+WORKER_SRC = src/worker.c
+CLIENT_SRC = src/client.c src/proto.c
+HEADERS    = src/proto.h src/jobtable.h src/recovery.h src/policy.h src/journal.h
 
-all: $(BIN_D) $(BIN_C)
+all: server worker client
 
-$(BIN_D): $(DAEMON_SRC)
-	$(CC) $(CFLAGS) -o $@ $^ -pthread
+server: $(SERVER_SRC) $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SERVER_SRC) $(LDLIBS)
 
-$(BIN_C): $(CLIENT_SRC)
-	$(CC) $(CFLAGS) -o $@ $^
+worker: $(WORKER_SRC) src/proto.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(WORKER_SRC)
 
-jobtable-test: tests/jobtable_test.c src/jobtable.c
-	$(CC) $(CFLAGS) -o jobtable-test $^ -pthread
-	./jobtable-test
+client: $(CLIENT_SRC) src/proto.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(CLIENT_SRC)
 
-# Track D: unit tests for src/recovery.c, then kill -9 / restart rounds.
-recovery-check: tests/recovery_check.c src/recovery.c src/jobtable.c
-	$(CC) $(CFLAGS) -o $@ $^ -pthread
+# Details 1 §5.4 rows 1-12 + Details 2 row 13
+check: all
+	sh tests/check.sh
 
-recovery-test: recovery-check
-	./recovery-check selftest 2>/dev/null
-	sh tests/recovery_crash_test.sh ./recovery-check
-
-test: all jobtable-test recovery-test
-	@echo "TODO(Track E): run tests/recovery_test.sh"
-	@sh tests/recovery_test.sh || true
+unit-test: tests/unit_test.c src/jobtable.c src/recovery.c src/policy.c src/proto.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/unit_test.c src/jobtable.c src/recovery.c src/policy.c src/proto.c $(LDLIBS)
+	./unit-test
 
 clean:
-	rm -f $(BIN_D) $(BIN_C) jobtable-test recovery-check *.o
+	rm -f server worker client unit-test
+	rm -rf *.dSYM
 
-.PHONY: all test jobtable-test recovery-test clean
+.PHONY: all check clean

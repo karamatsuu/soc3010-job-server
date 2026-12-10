@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Team 11 report</title>
+<!-- Source of report.pdf. Rebuild: sh docs/build-report.sh -->
+<style>
+  @page { size: A4; margin: 14mm 15mm; }
+  body { font: 9.6pt/1.38 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #111; margin: 0; }
+  h1 { font-size: 15pt; margin: 0 0 2pt; }
+  .sub { color: #555; margin: 0 0 8pt; }
+  h2 { font-size: 11.5pt; margin: 11pt 0 4pt; border-bottom: 1px solid #bbb; padding-bottom: 2pt; break-after: avoid; }
+  .keep { break-inside: avoid; }
+  p { margin: 3pt 0; }
+  ul, ol { margin: 3pt 0; padding-left: 16pt; }
+  li { margin: 1pt 0; }
+  code, pre { font-family: Menlo, "DejaVu Sans Mono", monospace; font-size: 8.4pt; }
+  pre { background: #f4f4f4; border: 1px solid #ddd; padding: 5pt 7pt; margin: 4pt 0; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0; }
+  th, td { border: 1px solid #ccc; padding: 2.5pt 5pt; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  .todo { border: 1.5px dashed #c33; background: #fff6f6; padding: 6pt 8pt; color: #822; }
+  svg { width: 100%; height: auto; display: block; margin: 4pt 0; }
+  svg text { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 11px; fill: #111; }
+  svg .mono { font-family: Menlo, monospace; font-size: 10px; }
+  svg .lbl { font-size: 10px; fill: #444; }
+  svg .head { font-weight: 600; }
+</style>
+</head>
+<body>
+
+<h1>Job runner — Team 11</h1>
+<p class="sub">SOC 3010 Operating Systems, Fall 2026 · Inha University in Tashkent · programs <code>server</code>, <code>worker</code>, <code>client</code></p>
+
+<h2>1. Design in one diagram</h2>
+<svg viewBox="0 0 760 300" role="img" aria-label="client, server on machine A with jobs.log and out/, worker on machine B">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <!-- client -->
+  <rect x="8" y="58" width="142" height="90" rx="6" fill="#eef3fb" stroke="#4a6fa5"/>
+  <text x="18" y="78" class="head">client</text>
+  <text x="18" y="94" class="mono">./client host port</text>
+  <text x="18" y="108" class="mono">  verb …</text>
+  <text x="18" y="124" class="lbl">any machine,</text>
+  <text x="18" y="138" class="lbl">1 connection/request</text>
+  <!-- machine A -->
+  <rect x="178" y="8" width="270" height="284" rx="8" fill="none" stroke="#888" stroke-dasharray="5 4"/>
+  <text x="188" y="26" class="lbl">Machine A — server laptop</text>
+  <rect x="196" y="36" width="236" height="138" rx="6" fill="#eef7ee" stroke="#4a8a4a"/>
+  <text x="206" y="55" class="head">server   <tspan class="mono">./server 5000</tspan></text>
+  <text x="206" y="74">one port for clients and workers</text>
+  <text x="206" y="90">accept → one thread per connection</text>
+  <text x="206" y="106">job table in memory (table_lock)</text>
+  <text x="206" y="122">policy_next() → dispatch() to a free slot</text>
+  <text x="206" y="138">record(): journal line, then apply()</text>
+  <text x="206" y="154">SIGTERM: close socket, exit ≤ 2 s</text>
+  <rect x="196" y="206" width="112" height="70" rx="6" fill="#fdf5e6" stroke="#b8862b"/>
+  <text x="206" y="225" class="mono">jobs.log</text>
+  <text x="206" y="242">journal, fsync</text>
+  <text x="206" y="258">per line</text>
+  <rect x="320" y="206" width="112" height="70" rx="6" fill="#fdf5e6" stroke="#b8862b"/>
+  <text x="330" y="225" class="mono">out/&lt;id&gt;.out</text>
+  <text x="330" y="242">captured output,</text>
+  <text x="330" y="258">fsync before DONE</text>
+  <line x1="252" y1="175" x2="252" y2="204" stroke="#333" marker-end="url(#a)"/>
+  <line x1="376" y1="175" x2="376" y2="204" stroke="#333" marker-end="url(#a)"/>
+  <!-- machine B -->
+  <rect x="516" y="8" width="236" height="284" rx="8" fill="none" stroke="#888" stroke-dasharray="5 4"/>
+  <text x="526" y="26" class="lbl">Machine B — worker laptop (1 or more)</text>
+  <rect x="532" y="36" width="206" height="110" rx="6" fill="#f3eefb" stroke="#7a5aa5"/>
+  <text x="542" y="55" class="head">worker   <tspan class="mono">./worker A 5000 K</tspan></text>
+  <text x="542" y="74">connects to the server</text>
+  <text x="542" y="90">one poll() loop: socket, pipes,</text>
+  <text x="542" y="106">signal pipe, nearest deadline</text>
+  <text x="542" y="122">up to K jobs; waitpid, no zombies</text>
+  <rect x="532" y="196" width="206" height="80" rx="6" fill="#f7f7f7" stroke="#777"/>
+  <text x="542" y="215" class="mono">/bin/sh -c "&lt;command&gt;"</text>
+  <text x="542" y="232">own process group (setpgid)</text>
+  <text x="542" y="248">stdout + stderr → pipe → worker</text>
+  <text x="542" y="264">kill(-pgid) on timeout / cancel</text>
+  <line x1="635" y1="147" x2="635" y2="194" stroke="#333" marker-end="url(#a)"/>
+  <text x="641" y="176" class="lbl">fork + exec</text>
+  <!-- client <-> server -->
+  <line x1="151" y1="84" x2="194" y2="84" stroke="#333" marker-end="url(#a)"/>
+  <line x1="194" y1="108" x2="151" y2="108" stroke="#333" marker-end="url(#a)"/>
+  <text x="10" y="170" class="lbl">→ SUBMIT · STATUS ·</text>
+  <text x="10" y="183" class="lbl">    CANCEL · FETCH</text>
+  <text x="10" y="200" class="lbl">← OK · STATE · UNKNOWN ·</text>
+  <text x="10" y="213" class="lbl">    CANCELLED · FINISHED ·</text>
+  <text x="10" y="226" class="lbl">    OUTPUT n + bytes · ERR</text>
+  <!-- worker <-> server -->
+  <line x1="530" y1="78" x2="434" y2="78" stroke="#333" marker-end="url(#a)"/>
+  <line x1="434" y1="112" x2="530" y2="112" stroke="#333" marker-end="url(#a)"/>
+  <text x="482" y="58" class="lbl" text-anchor="middle">HELLO,</text>
+  <text x="482" y="70" class="lbl" text-anchor="middle">REPORT</text>
+  <text x="482" y="128" class="lbl" text-anchor="middle">RUN,</text>
+  <text x="482" y="140" class="lbl" text-anchor="middle">CANCEL</text>
+</svg>
+<ul>
+  <li>Three programs. The <b>server</b> holds the only job table and the journal; it never runs a job. A <b>worker</b> connects <i>to</i> the server (so only the server's port must be reachable), runs up to K jobs and reports each result with its output. The <b>client</b> makes one request and exits.</li>
+  <li>The job table lives in the server's memory, guarded by one mutex. The journal <code>jobs.log</code> and the outputs <code>out/&lt;id&gt;.out</code> live on the server's disk, in its working directory.</li>
+  <li>At the fair: server on laptop A, worker on laptop B, clients on either. The script runs all three on one machine over <code>127.0.0.1</code>.</li>
+</ul>
+
+<h2>2. The protocol</h2>
+<p>TCP, one ASCII line per message ending in <code>\n</code> (≤ 4096 bytes), written in one <code>write</code> and read through a buffer in a loop. One port for everyone: a first line <code>HELLO</code> makes the connection a worker's; anything else is one client request.</p>
+<table>
+  <tr><th>Message and fields</th><th>Sent by</th><th>Answer</th></tr>
+  <tr><td><code>SUBMIT &lt;timeout&gt; &lt;priority&gt; &lt;command…&gt;</code></td><td>client</td><td><code>OK &lt;id&gt;</code> after the line is on disk · <code>ERR &lt;reason&gt;</code></td></tr>
+  <tr><td><code>STATUS &lt;id&gt;</code></td><td>client</td><td><code>STATE &lt;id&gt; &lt;state&gt;</code> · <code>UNKNOWN &lt;id&gt;</code></td></tr>
+  <tr><td><code>CANCEL &lt;id&gt;</code></td><td>client</td><td><code>CANCELLED &lt;id&gt;</code> once the process is gone · <code>FINISHED &lt;id&gt;</code> · <code>UNKNOWN &lt;id&gt;</code></td></tr>
+  <tr><td><code>FETCH &lt;id&gt;</code></td><td>client</td><td><code>OUTPUT &lt;id&gt; &lt;len&gt;</code> + <code>len</code> raw bytes · <code>NOTFINISHED &lt;id&gt;</code> · <code>UNKNOWN &lt;id&gt;</code></td></tr>
+  <tr><td><code>HELLO &lt;K&gt;</code></td><td>worker</td><td>none; the connection stays open</td></tr>
+  <tr><td><code>RUN &lt;id&gt; &lt;timeout&gt; &lt;command…&gt;</code></td><td>server</td><td>later, a <code>REPORT</code></td></tr>
+  <tr><td><code>CANCEL &lt;id&gt;</code></td><td>server</td><td>a <code>REPORT … CANCELLED</code></td></tr>
+  <tr><td><code>REPORT &lt;id&gt; &lt;len&gt; &lt;state&gt;</code> + <code>len</code> raw bytes</td><td>worker</td><td>none; the server writes the output, journals the state</td></tr>
+</table>
+<p><code>&lt;state&gt;</code> is <code>QUEUED</code>, <code>RUNNING</code>, <code>DONE n</code>, <code>KILLED TIMEOUT</code>, <code>KILLED SIGNAL n</code> or <code>CANCELLED</code>, the words the client prints after the id. Any other request gets <code>ERR unknown request</code>.</p>
+<p><b>How the answer to fetch ends:</b> by length. <code>OUTPUT &lt;id&gt; &lt;len&gt;</code> tells the client exactly how many bytes follow; it reads exactly that many and writes them to stdout unchanged, so output without a final newline, or with empty lines, arrives byte for byte. Output is kept up to 1 MiB per job. Full detail: <code>docs/PROTOCOL.md</code>.</p>
+
+<h2>3. The policy and a trace that proves it</h2>
+<p><b>Priority with aging.</b> The next job is the QUEUED job with the highest effective priority, <code>priority + seconds waited / 10</code> (capped at 9), ties going to the oldest job; so a high priority goes first, but every waiting job gains one level each 10 s and cannot starve.</p>
+<p>Trace, real run, K = 1 (lines from <code>server.log</code>). <code>sleep 12</code> holds the only slot; <i>low</i> (0), <i>high</i> (5) and <i>mid</i> (3) are submitted right after it, <i>late</i> (1) about 11 s later:</p>
+<pre>server: job T11-1 accepted: sleep 12 (timeout 30, priority 0)
+server: job T11-1 sent to worker 1 (priority 0, waited 0s, effective 0)
+server: job T11-2 accepted: echo low (timeout 10, priority 0)
+server: job T11-3 accepted: echo high (timeout 10, priority 5)
+server: job T11-4 accepted: echo mid (timeout 10, priority 3)
+server: job T11-5 accepted: echo late (timeout 10, priority 1)
+server: job T11-1 finished: DONE 0
+server: job T11-3 sent to worker 1 (priority 5, waited 11s, effective 6)
+server: job T11-3 finished: DONE 0
+server: job T11-4 sent to worker 1 (priority 3, waited 11s, effective 4)
+server: job T11-4 finished: DONE 0
+server: job T11-2 sent to worker 1 (priority 0, waited 11s, effective 1)
+server: job T11-2 finished: DONE 0
+server: job T11-5 sent to worker 1 (priority 1, waited 1s, effective 1)
+server: job T11-5 finished: DONE 0</pre>
+<p><i>high</i> and <i>mid</i> overtake <i>low</i>, which was submitted first: priority works. <i>low</i> (priority 0) then runs before <i>late</i> (priority 1): after 11 s of waiting it has aged to effective 1, and the tie goes to the older job. Without aging <i>late</i> would have gone first.</p>
+
+<h2>4. Part 2: the journal</h2>
+<p><b>Line format</b> (one line per change, appended with <code>journal_append</code>, which fsyncs):</p>
+<pre>SUBMIT T11-7 10 0 sort big.txt      id, timeout, priority, command (rest of the line)
+STATE T11-7 RUNNING                 id, new state, same words as the client prints
+STATE T11-7 DONE 0</pre>
+<p>Every change goes through <code>record()</code>: append the line, then <code>apply()</code> it to the table, then answer, all under the table mutex, so the order in the file is the order of the changes. <code>apply()</code> is the only function that changes the table and never writes the journal; a line it does not understand, or an illegal state change, is skipped. A job's output file is written and fsync'd before its final <code>STATE</code> line.</p>
+<p><b>At restart, in order:</b></p>
+<ol>
+  <li>Open the journal for reading; feed every complete line to <code>apply()</code> alone (a torn last line is dropped by <code>journal_next</code>).</li>
+  <li>Open the journal for appending.</li>
+  <li>For every job still <code>RUNNING</code>: journal <code>STATE &lt;id&gt; QUEUED</code>. It will run again from the start; its old process died with its worker.</li>
+  <li>Print <code>server: journal jobs.log: N lines replayed (S skipped), J jobs, R RUNNING -&gt; QUEUED</code>, then listen. New ids continue after the highest replayed one; finished jobs keep their state and output.</li>
+</ol>
+<p><b>A command that must not run twice:</b> <code>echo paid &gt;&gt; ledger.txt</code> (or anything that charges, sends or appends). If the server dies while it runs, step 3 queues it again, and it can run a second time although the first run may already have written its line. Re-running is right for idempotent jobs like <code>sort big.txt &gt; sorted.txt</code>, not for these.</p>
+
+<h2>5. One real failure</h2>
+<div class="todo"><b>TODO (team):</b> one thing that really went wrong while building this, with <i>our own</i> log lines copied from the run, how we found the cause, and the commit that changed it. Do not invent one.</div>
+
+<div class="keep">
+<h2>6. Who owns what</h2>
+<p>Team 11. Team leader: <b>TODO name</b>. Must agree with <code>README.md</code>.</p>
+<table>
+  <tr><th>Component</th><th>Owner</th><th>Files</th></tr>
+  <tr><td>Protocol and client</td><td>temur023</td><td><code>src/proto.[ch]</code>, <code>src/client.c</code>, <code>docs/PROTOCOL.md</code></td></tr>
+  <tr><td>Scheduler and policy</td><td>TODO name</td><td><code>src/policy.[ch]</code>, dispatch in <code>src/server.c</code></td></tr>
+  <tr><td>Worker and limits</td><td>TODO name</td><td><code>src/worker.c</code></td></tr>
+  <tr><td>Durability and recovery</td><td>TODO name</td><td><code>src/jobtable.[ch]</code>, <code>src/recovery.[ch]</code>, <code>src/journal.h</code></td></tr>
+  <tr><td>Operations and report</td><td>temur023</td><td><code>Makefile</code>, <code>tests/</code>, <code>report.pdf</code>, <code>docs/report.html</code></td></tr>
+</table>
+</div>
+
+</body>
+</html>

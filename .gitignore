@@ -1,14 +1,16 @@
 # Build artifacts
-jobserver
-jobserver-daemon
+/server
+/worker
+/client
+/unit-test
 *.o
-*.out
-# Journal / runtime files
-*.log
+*.dSYM/
+# Runtime files (Details 2 §8: not in the repository)
 jobs.log
+out/
+*.log
 # Editor / OS
 .vscode/
 .idea/
 *.swp
 .DS_Store
-recovery-check
