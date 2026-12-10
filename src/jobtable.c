@@ -112,6 +112,7 @@ static int make_room(int n)
 }
 
 /* SUBMIT <id> <timeout> <priority> <cmd...> */
+#define REPLAY_ID_MAX 1000000   /* replay rejects ids above this (fix) */
 static int apply_submit(const char *line, const char *p)
 {
     char id[32], t[16], pr[16];
@@ -123,6 +124,9 @@ static int apply_submit(const char *line, const char *p)
         return skip(line, "bad SUBMIT fields");
     if (id_parse(id, &n) != 0)
         return skip(line, "not one of our ids");
+    if (n > REPLAY_ID_MAX)           /* corrupt line must not pre-allocate a
+                                      * huge index array; real ids are low */
+        return skip(line, "id implausibly large for replay");
     if (job_at(n) != NULL)
         return skip(line, "id already submitted");
     if (parse_int(t, 1, 86400 * 365, &timeout) != 0 ||

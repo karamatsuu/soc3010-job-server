@@ -121,11 +121,22 @@ static void dispatch(void)
         printf("server: job %s sent to worker %d (priority %d, waited %lds, "
                "effective %d)\n", job_id(j, id, sizeof id), w->num,
                j->priority, waited, eff);
-        if (send_line(w->fd, "RUN %s %d %s", id, j->timeout, j->cmd) != 0) {
-            /* its thread sees EOF and re-queues its jobs */
-            fprintf(stderr, "server: worker %d unreachable\n", w->num);
-            w->alive = 0;
-            shutdown(w->fd, SHUT_RDWR);
+        {
+            /* Release table_lock for the (possibly blocking) RUN send, then
+             * re-take it: a worker whose socket buffer is full must not stall
+             * every client thread. dispatch() is entered and left locked. */
+            int  wfd = w->fd, wnum = w->num, to = j->timeout, failed;
+            char run_cmd[4096];
+
+            snprintf(run_cmd, sizeof run_cmd, "%s", j->cmd);
+            pthread_mutex_unlock(&table_lock);
+            failed = (send_line(wfd, "RUN %s %d %s", id, to, run_cmd) != 0);
+            pthread_mutex_lock(&table_lock);
+            if (failed) {                /* its thread sees EOF and re-queues */
+                fprintf(stderr, "server: worker %d unreachable\n", wnum);
+                w->alive = 0;
+                shutdown(wfd, SHUT_RDWR);
+            }
         }
     }
 }
@@ -292,8 +303,22 @@ static void handle_fetch(int fd, const char *id)
             if (len > OUTPUT_LIMIT)
                 len = OUTPUT_LIMIT;
             buf = malloc(len);
-            if (buf == NULL || read(ofd, buf, len) != (ssize_t)len)
+            if (buf == NULL) {
                 len = 0;
+            } else {                     /* loop: a short read or EINTR must
+                                          * not silently drop the output */
+                size_t got = 0;
+                while (got < len) {
+                    ssize_t r = read(ofd, buf + got, len - got);
+                    if (r > 0)
+                        got += (size_t)r;
+                    else if (r < 0 && errno == EINTR)
+                        continue;
+                    else
+                        break;           /* EOF or hard error */
+                }
+                len = got;
+            }
         }
         if (ofd >= 0)
             close(ofd);

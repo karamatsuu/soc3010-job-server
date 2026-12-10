@@ -4,6 +4,8 @@
 
 Job *policy_next(time_t now, int *effective)
 {
+    /* O(all jobs): scans finished jobs too. Fine at assignment scale; a
+     * ready-list of QUEUED ids would make dispatch O(queued). */
     Job *best = NULL;
     int best_eff = -1;
     int n;
