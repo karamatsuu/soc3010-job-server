@@ -10,15 +10,15 @@ job table on restart.
 
 **Team 11** — job ids are `T11-1`, `T11-2`, … (`TEAM` in the `Makefile`).
 
-**Team leader:** _TODO name_
+**Team leader:** Karamat Abatbaev (karamatsuu)
 
 | Component | Owner | Files |
 |-----------|-------|-------|
-| Protocol and client | temur023 | `src/proto.[ch]`, `src/client.c`, `docs/PROTOCOL.md` |
-| Scheduler and policy | _TODO name_ | `src/policy.[ch]`, dispatch in `src/server.c` |
-| Worker and limits | _TODO name_ | `src/worker.c` |
-| Durability and recovery | _TODO name_ | `src/jobtable.[ch]`, `src/recovery.[ch]`, `src/journal.h` |
-| Operations and report | temur023 | `Makefile`, `tests/`, `report.pdf`, `docs/report.html` |
+| Protocol and client | Temurmalik Irgashev (temur023) | `src/proto.[ch]`, `src/client.c`, `docs/PROTOCOL.md` |
+| Scheduler and policy | Karamat Abatbaev (karamatsuu) | `src/policy.[ch]`, dispatch in `src/server.c` |
+| Worker and limits | Hojiakbar Xakimov (86Hoji) | `src/worker.c` |
+| Durability and recovery | Arslan Djemilov (arslan15114) | `src/jobtable.[ch]`, `src/recovery.[ch]`, `src/journal.h` |
+| Operations and report | Muxammadsodiq Akbarov (duwniy) | `Makefile`, `tests/`, `report.pdf`, `docs/report.html` |
 
 The same table is section 6 of `report.pdf`; keep the two in step.
 
