@@ -6,7 +6,7 @@ CFLAGS   = -Wall -Wextra -g -O2
 LDLIBS   = -pthread
 
 SERVER_SRC = src/server.c src/jobtable.c src/recovery.c src/policy.c src/proto.c
-WORKER_SRC = src/worker.c src/proto.c
+WORKER_SRC = src/worker.c
 CLIENT_SRC = src/client.c src/proto.c
 HEADERS    = src/proto.h src/jobtable.h src/recovery.h src/policy.h src/journal.h
 
