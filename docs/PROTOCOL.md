@@ -8,8 +8,10 @@ by Details 1 §5.3; everything on the wire below is ours. Code: `src/proto.[ch]`
 ## Framing
 
 - TCP, ASCII lines ending in `\n`, at most 4096 bytes (`LINE_MAX_LEN`).
-  Every line goes out in one `write`; every reader loops through a buffer
-  (`reader` in `proto.c`), because one `read` is not one line.
+  Readers buffer partial lines and preserve bytes for the next message.
+  The server and client loop over partial writes. The worker keeps outgoing
+  frames in FIFO order and resumes partial writes on `POLLOUT`, so a slow
+  server cannot block the worker's timeout and cancellation checks.
 - Two messages carry raw bytes after the line: `OUTPUT` and `REPORT`. The line
   gives the byte count, the bytes follow with nothing added. That is how the
   answer to `fetch` ends: after exactly `<len>` bytes, so output without a
@@ -27,17 +29,22 @@ by Details 1 §5.3; everything on the wire below is ours. Code: `src/proto.[ch]`
 |---------|---------|
 | `SUBMIT <timeout> <priority> <command...>` | `OK <id>` · `ERR <reason>` |
 | `STATUS <id>` | `STATE <id> <state>` · `UNKNOWN <id>` |
-| `CANCEL <id>` | `CANCELLED <id>` · `FINISHED <id>` · `UNKNOWN <id>` |
-| `FETCH <id>` | `OUTPUT <id> <len>` + `<len>` bytes · `NOTFINISHED <id>` · `UNKNOWN <id>` |
+| `CANCEL <id>` | `CANCELLED <id>` · `FINISHED <id>` · `UNKNOWN <id>` · `ERR cancellation unconfirmed` |
+| `FETCH <id>` | `OUTPUT <id> <len>` + `<len>` bytes · `NOTFINISHED <id>` · `UNKNOWN <id>` · `ERR output unavailable` |
 
 - `<timeout>` is 1 … 31536000 s, `<priority>` 0 … 9, `<command...>` is the rest
   of the line, byte for byte (one line, at most 3900 bytes).
 - `<state>` is one of `QUEUED`, `RUNNING`, `DONE <exit code>`,
   `KILLED TIMEOUT`, `KILLED SIGNAL <n>`, `CANCELLED` — exactly the words the
   client prints after the id.
-- `OK <id>` is sent only after the `SUBMIT` line is on disk. `CANCEL` of a
-  running job waits (up to 3 s) until the worker has killed it, so the next
-  `status` already says `CANCELLED`.
+- The server sends `OK <id>` only after recording `SUBMIT` on disk. A lost
+  reply leaves the outcome uncertain. Retrying can submit a second job.
+- A queued job can be cancelled immediately. For a running job the server
+  waits for confirmation with a 3 s deadline. If the job finishes first,
+  the reply is `FINISHED`. A timeout or lost worker connection returns
+  `ERR cancellation unconfirmed` (exit 4). A late report may still arrive.
+- A valid empty file gives `OUTPUT <id> 0`. Missing or unreadable output
+  gives `ERR output unavailable` (exit 4).
 - Any unrecognised request gets `ERR unknown request`.
 
 What the client prints (Details 1 §5.3):
@@ -63,15 +70,24 @@ What the client prints (Details 1 §5.3):
 | `RUN <id> <timeout> <command...>` | server → worker | Start this job now. |
 | `CANCEL <id>` | server → worker | Kill this job's process group. |
 | `REPORT <id> <len> <state>` + `<len>` bytes | worker → server | The job ended: final state and its captured output. |
+| `BUSY <id>` | worker → server | The worker could not start this job. |
+| `ERR <reason>` | server → worker | Registration failed (invalid K or worker limit). |
 
 - The server sends `RUN` only while the worker has a free slot (`busy < K`).
+  The worker also accepts the older spelling `JOB`. A slot stays occupied
+  until the complete report has been sent.
 - `<state>` in `REPORT` is final: `DONE <n>`, `KILLED TIMEOUT`,
   `KILLED SIGNAL <n>` or `CANCELLED`.
-- A worker that closes the connection (or dies) puts its `RUNNING` jobs back to
-  `QUEUED`; they run again on the next free worker.
-- A worker on SIGTERM kills its jobs, reports each as `KILLED SIGNAL 9`
-  (best effort) and exits. A worker that loses the server kills its jobs and
-  exits.
+- On `BUSY` the server requeues the job unless cancellation is pending.
+  It pauses dispatch to that worker until another report arrives. If the
+  worker has no outstanding jobs, the server closes that connection.
+- On disconnect, the server requeues running jobs. For a pending cancellation
+  it records `CANCELLED` to prevent redispatch, but cannot confirm that the
+  remote process stopped. Pending requests exist only in memory until a
+  final state is recorded.
+- On SIGTERM the worker kills active process groups and tries to send
+  remaining reports within one shared 1.5 s shutdown window. A worker
+  that loses its server kills its jobs and exits.
 
 ## Journal lines (`jobs.log`, through `src/journal.h`)
 
@@ -87,9 +103,13 @@ STATE T11-7 DONE 0
 - `apply()` is the only function that changes the job table; it never writes
   the journal. A line it does not understand, or an illegal transition, is
   skipped and counted.
-- A job's output file `out/<id>.out` is written and fsync'd before its final
-  `STATE` line.
-- Restart, in order: replay every line through `apply()` alone; open the
-  journal for appending; journal `STATE <id> QUEUED` for every job that was
-  `RUNNING` (it runs again from the start); then listen. Ids continue after
-  the highest one replayed.
+- Before recording the final state the server writes and syncs a temporary
+  file, renames it to `out/<id>.out` and syncs the output directory.
+  A failed output write or uncertain journal append stops the server.
+- The server holds an exclusive lock on `jobs.log` from before replay until
+  exit. It replays complete records without appending them, opens the journal
+  for append (trimming a torn tail), records `QUEUED` for jobs left `RUNNING`
+  and then starts listening. Read or allocation failures abort recovery.
+  New IDs follow the highest recovered number, up to 1,000,000.
+- Requeued commands start from the beginning. Side effects may repeat if a
+  command ran before its final state reached the journal.

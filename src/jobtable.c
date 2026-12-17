@@ -112,7 +112,6 @@ static int make_room(int n)
 }
 
 /* SUBMIT <id> <timeout> <priority> <cmd...> */
-#define REPLAY_ID_MAX 1000000   /* replay rejects ids above this (fix) */
 static int apply_submit(const char *line, const char *p)
 {
     char id[32], t[16], pr[16];
@@ -120,23 +119,20 @@ static int apply_submit(const char *line, const char *p)
     Job *j;
 
     if (next_field(&p, id, sizeof id) || next_field(&p, t, sizeof t) ||
-        next_field(&p, pr, sizeof pr) || *p == '\0')
+        next_field(&p, pr, sizeof pr) || *p == '\0' || strlen(p) > CMD_MAX_LEN)
         return skip(line, "bad SUBMIT fields");
     if (id_parse(id, &n) != 0)
         return skip(line, "not one of our ids");
-    if (n > REPLAY_ID_MAX)           /* corrupt line must not pre-allocate a
-                                      * huge index array; real ids are low */
-        return skip(line, "id implausibly large for replay");
     if (job_at(n) != NULL)
         return skip(line, "id already submitted");
     if (parse_int(t, 1, 86400 * 365, &timeout) != 0 ||
         parse_int(pr, 0, 9, &priority) != 0)
         return skip(line, "bad timeout or priority");
     if (make_room(n) != 0 || (j = calloc(1, sizeof *j)) == NULL)
-        return skip(line, "out of memory");
+        return APPLY_NOMEM;
     if ((j->cmd = strdup(p)) == NULL) {
         free(j);
-        return skip(line, "out of memory");
+        return APPLY_NOMEM;
     }
     j->n = n;
     j->timeout = timeout;
@@ -144,6 +140,7 @@ static int apply_submit(const char *line, const char *p)
     j->state = ST_QUEUED;
     j->code = 0;
     j->worker = -1;
+    j->cancel_pending = 0;
     j->queued_at = time(NULL);
     jobs[n] = j;
     if (n > top)

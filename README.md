@@ -24,31 +24,62 @@ The same table is section 6 of `report.pdf`; keep the two in step.
 
 ## Build and run
 
+Use a trusted lab network. A client can submit arbitrary shell commands,
+which run with the worker's permissions. Start one server per working directory.
+
 ```bash
 make                                  # builds exactly: server worker client
 ./server 5000 &                       # journal ./jobs.log, output ./out/<id>.out
+server_pid=$!
 ./worker 127.0.0.1 5000 2 &           # K = 2 jobs at once (default 1)
+worker_pid=$!
 ./client 127.0.0.1 5000 submit "echo hello" 10      # prints T11-1
 ./client 127.0.0.1 5000 status T11-1                # T11-1 DONE 0
 ./client 127.0.0.1 5000 fetch T11-1                 # hello
 ./client 127.0.0.1 5000 cancel T11-1                # T11-1 ALREADY FINISHED
+kill -TERM "$worker_pid" && wait "$worker_pid"
+kill -TERM "$server_pid" && wait "$server_pid"
 make clean
 ```
 
-`submit "<cmd>" <timeout> [priority]` takes a timeout in whole seconds (at
-least 1) and an optional priority 0–9 (default 0). Exit codes: 0 ok,
-1 already finished / not finished, 2 unknown id, 3 cannot connect.
+The example assumes an empty journal. Use the ID printed by `submit` and
+repeat `status` until the job finishes before fetching its output.
+For two machines, run `make` on both and `./server 5000` on A. On B, set
+`A_IP` to A's network address and use `"$A_IP"` in place of `127.0.0.1`
+for both the worker and the client.
+
+`submit "<cmd>" <timeout> [priority]` accepts 1–31,536,000 whole seconds
+and a priority of 0–9 (default 0). The worker keeps the first 1 MiB of
+combined stdout and stderr. Client exit codes are 0 for success, 1 for
+already finished or not finished, 2 for unknown ID, 3 for connection failure,
+4 for request or protocol errors and 64 for incorrect usage.
+
+## Recovery
+
+Restart the server in the same directory with both `jobs.log` and `out/`
+intact. Restart disconnected workers as well. The server requeues jobs
+left running in the journal. A command may run more than once, so check
+external side effects before retrying a submission after a lost reply.
+If a journal or output write fails, the server stops. Resolve the storage
+problem before restarting. See [the protocol](docs/PROTOCOL.md) for
+cancellation and recovery details.
 
 ## Tests
+
+Run `make check` in a disposable checkout with no running server.
+**It removes the local `jobs.log` and `out/` before testing.**
+The integration suite uses `nc` (netcat) and standard Ubuntu process tools.
 
 ```bash
 make check                            # sh tests/check.sh: Details 1 §5.4 rows 1-12 + Details 2 row 13
 PORT=5055 sh tests/check.sh           # on macOS, where AirPlay holds port 5000
 make unit-test                        # job table, state machine, policy
+make worker-test                      # delayed startup, long timeout, continuous output (PORT=5917)
+make storage-test                     # output failures, replay and fetch errors (PORT=5918)
 ```
 
-`check.sh` starts from an empty `jobs.log` and `out/`, prints one PASS/FAIL line
-per row and keeps all logs in a temp directory.
+`check.sh` prints one PASS/FAIL line per row and keeps logs in a temporary
+directory. The worker and storage tests each use a private temporary directory.
 
 ## Layout
 
@@ -59,4 +90,7 @@ per row and keeps all logs in a temp directory.
 | `src/client.c` | One request, one answer, exit. |
 | `src/journal.h` | **Given.** Write-ahead journal. Do not modify. |
 | `docs/PROTOCOL.md` | Wire format and journal line format. |
-| `tests/` | `check.sh` (13 rows) and `unit_test.c`. |
+| `src/policy.c` | Priority aging and tie-breaking. |
+| `src/jobtable.c`, `src/recovery.c` | State transitions, journal replay and locking. |
+| `tests/` | `check.sh` (13 rows), `unit_test.c`, `worker_check.sh` and `storage_check.sh`. |
+| `report.pdf` | Design, protocol, scheduling trace, recovery, failure analysis and owners. |

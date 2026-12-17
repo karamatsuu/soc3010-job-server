@@ -4,10 +4,11 @@
 
 #include "jobtable.h"
 
-/* replay, open for appending, RUNNING -> QUEUED */
+/* Lock, replay, open for appending, RUNNING -> QUEUED. Stop on failure. */
 int recovery_start(const char *path);
 
-/* journal_append first, then apply(); -1 means nothing changed */
+/* -1 rejects a request before writing. Once a write has started, any
+ * failure stops the server so only replay decides the next state and ID. */
 int record(const char *line);
 int record_submit(int timeout, int priority, const char *cmd, Job **out);
 int record_state(Job *j, jstate st, int code);

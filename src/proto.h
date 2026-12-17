@@ -26,7 +26,7 @@ int  read_line(reader *r, char *line, size_t size);         /* 1 line, 0 EOF, -1
 int  read_exact(reader *r, char *dst, size_t n);            /* 0 / -1 */
 
 int  write_all(int fd, const void *buf, size_t n);
-int  send_line(int fd, const char *fmt, ...)                /* adds '\n', one write */
+int  send_line(int fd, const char *fmt, ...)                /* adds '\n', retries short writes */
     __attribute__((format(printf, 2, 3)));
 
 int  tcp_connect(const char *host, const char *port);

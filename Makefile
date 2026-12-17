@@ -25,6 +25,12 @@ client: $(CLIENT_SRC) src/proto.h
 check: all
 	sh tests/check.sh
 
+worker-test: all
+	sh tests/worker_check.sh
+
+storage-test: all
+	sh tests/storage_check.sh
+
 unit-test: tests/unit_test.c src/jobtable.c src/recovery.c src/policy.c src/proto.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/unit_test.c src/jobtable.c src/recovery.c src/policy.c src/proto.c $(LDLIBS)
 	./unit-test
@@ -33,4 +39,4 @@ clean:
 	rm -f server worker client unit-test
 	rm -rf *.dSYM
 
-.PHONY: all check clean
+.PHONY: all check worker-test storage-test unit-test clean

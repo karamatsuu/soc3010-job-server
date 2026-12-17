@@ -5,6 +5,7 @@
  */
 #include "proto.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,6 +177,8 @@ int main(int argc, char **argv)
     if (strcmp(verb, "submit") != 0 && argc != 5)
         usage();
 
+    /* A peer that closes before our first write is a protocol error. */
+    signal(SIGPIPE, SIG_IGN);
     fd = tcp_connect(host, port);
     if (fd < 0) {
         fprintf(stderr, "client: cannot connect to %s:%s\n", host, port);

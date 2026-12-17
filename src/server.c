@@ -37,6 +37,8 @@ typedef struct {
     int fd;
     int k;
     int busy;
+    int sending;    /* one writer; pins fd and slot until send returns */
+    int paused;     /* BUSY: wait for another job to finish before retrying */
 } Worker;
 
 static Worker workers[MAX_WORKERS];
@@ -50,34 +52,67 @@ static void out_path(const Job *j, char *buf, size_t size)
     snprintf(buf, size, OUT_DIR "/%s.out", job_id(j, id, sizeof id));
 }
 
-/* Written before the final state is journaled. Always truncates, so a stale
- * file from an older run with the same id is never served. */
-static void save_output(const Job *j, const char *data, size_t len)
+/* A disk error leaves the last journaled state authoritative. Do not issue
+ * any more replies from a table that could disagree with the next replay. */
+static void persistence_failure(void)
 {
-    char path[64];
-    int fd;
-
-    out_path(j, path, sizeof path);
-    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write_all(fd, data, len) != 0 || fsync(fd) != 0)
-        fprintf(stderr, "server: cannot save %s: %s\n", path, strerror(errno));
-    if (fd >= 0)
-        close(fd);
+    fprintf(stderr, "server: storage error, stopping for recovery\n");
+    _exit(EXIT_FAILURE);
 }
 
-static int finish_job(Job *j, jstate st, int code, const char *data, size_t len)
+/* Check close too: some filesystems defer reporting I/O errors until then. */
+static int sync_and_close(int fd)
+{
+    if (fsync(fd) < 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    return close(fd);
+}
+
+/* Publish a complete file (even for empty output) before the final record.
+ * A crash before that record leaves the job eligible for replay. */
+static int save_output(const Job *j, const char *data, size_t len)
+{
+    char path[64], tmp[] = OUT_DIR "/.result.XXXXXX";
+    int fd, saved;
+
+    out_path(j, path, sizeof path);
+    fd = mkstemp(tmp);
+    if (fd < 0)
+        return -1;
+    if (write_all(fd, data, len) != 0) {
+        saved = errno;
+        close(fd);
+    } else if (sync_and_close(fd) != 0 || rename(tmp, path) != 0) {
+        saved = errno;
+    } else {
+        fd = open(OUT_DIR, O_RDONLY | O_DIRECTORY);
+        return fd < 0 ? -1 : sync_and_close(fd);
+    }
+    unlink(tmp);
+    errno = saved;
+    return -1;
+}
+
+static void finish_job(Job *j, jstate st, int code, const char *data, size_t len)
 {
     char id[32], text[64];
 
-    save_output(j, data, len);
+    if (save_output(j, data, len) != 0) {
+        fprintf(stderr, "server: cannot save output for %s: %s\n",
+                job_id(j, id, sizeof id), strerror(errno));
+        persistence_failure();
+    }
     if (record_state(j, st, code) != 0) {
         fprintf(stderr, "server: journal write failed for %s\n",
                 job_id(j, id, sizeof id));
-        return -1;
+        persistence_failure();
     }
     printf("server: job %s finished: %s\n", job_id(j, id, sizeof id),
            state_text(st, code, text, sizeof text));
-    return 0;
 }
 
 static Worker *freest_worker(void)
@@ -87,12 +122,37 @@ static Worker *freest_worker(void)
 
     for (i = 0; i < MAX_WORKERS; i++) {
         Worker *w = &workers[i];
-        if (!w->in_use || !w->alive || w->busy >= w->k)
+        if (!w->alive || w->sending || w->paused || w->busy >= w->k)
             continue;
         if (best == NULL || w->k - w->busy > best->k - best->busy)
             best = w;
     }
     return best;
+}
+
+/* Enter and leave with table_lock held. Only this writer can use the
+ * socket until it clears sending. A lost worker waits for the writer
+ * before releasing the slot. Job ids and commands are immutable. */
+static void send_worker(Worker *w, const Job *j, int cancel)
+{
+    char id[32];
+    int fd = w->fd, rc;
+
+    job_id(j, id, sizeof id);
+    w->sending = 1;
+    pthread_mutex_unlock(&table_lock);
+    if (cancel)
+        rc = send_line(fd, "CANCEL %s", id);
+    else
+        rc = send_line(fd, "RUN %s %d %s", id, j->timeout, j->cmd);
+    pthread_mutex_lock(&table_lock);
+    if (rc != 0) {
+        fprintf(stderr, "server: worker %d unreachable\n", w->num);
+        w->alive = 0;
+        shutdown(fd, SHUT_RDWR);       /* wake its connection thread */
+    }
+    w->sending = 0;
+    pthread_cond_broadcast(&table_changed);
 }
 
 /* Free slot + QUEUED job: policy picks, journal RUNNING, then send RUN. */
@@ -111,60 +171,47 @@ static void dispatch(void)
         if ((j = policy_next(now, &eff)) == NULL)
             return;
         waited = (long)(now - j->queued_at);
-        if (record_state(j, ST_RUNNING, 0) != 0) {
-            fprintf(stderr, "server: journal write failed, %s stays QUEUED\n",
-                    job_id(j, id, sizeof id));
-            return;
-        }
+        if (record_state(j, ST_RUNNING, 0) != 0)
+            persistence_failure();
         j->worker = (int)(w - workers);
         w->busy++;
         printf("server: job %s sent to worker %d (priority %d, waited %lds, "
                "effective %d)\n", job_id(j, id, sizeof id), w->num,
                j->priority, waited, eff);
-        {
-            /* Release table_lock for the (possibly blocking) RUN send, then
-             * re-take it: a worker whose socket buffer is full must not stall
-             * every client thread. dispatch() is entered and left locked. */
-            int  wfd = w->fd, wnum = w->num, to = j->timeout, failed;
-            char run_cmd[4096];
-
-            snprintf(run_cmd, sizeof run_cmd, "%s", j->cmd);
-            pthread_mutex_unlock(&table_lock);
-            failed = (send_line(wfd, "RUN %s %d %s", id, to, run_cmd) != 0);
-            pthread_mutex_lock(&table_lock);
-            if (failed) {                /* its thread sees EOF and re-queues */
-                fprintf(stderr, "server: worker %d unreachable\n", wnum);
-                w->alive = 0;
-                shutdown(wfd, SHUT_RDWR);
-            }
-        }
+        send_worker(w, j, 0);
     }
 }
 
-/* worker gone: its RUNNING jobs go back to QUEUED */
+/* Do not retry a job while its cancellation is in flight. The pending
+ * flag distinguishes a lost acknowledgement from a confirmed kill. */
 static void worker_lost(int idx)
 {
     Worker *w = &workers[idx];
     char id[32];
     int n;
 
+    w->alive = 0;
+    shutdown(w->fd, SHUT_RDWR);
+    while (w->sending)
+        pthread_cond_wait(&table_changed, &table_lock);
+
     for (n = 1; n <= job_count(); n++) {
         Job *j = job_at(n);
         if (j == NULL || j->worker != idx)
             continue;
         if (j->state == ST_RUNNING) {
-            if (record_state(j, ST_QUEUED, 0) == 0)
+            if (j->cancel_pending) {
+                finish_job(j, ST_CANCELLED, 0, "", 0);
+            } else {
+                if (record_state(j, ST_QUEUED, 0) != 0)
+                    persistence_failure();
                 printf("server: job %s back to QUEUED (worker %d gone)\n",
                        job_id(j, id, sizeof id), w->num);
-            else
-                fprintf(stderr, "server: journal write failed for %s\n",
-                        job_id(j, id, sizeof id));
+            }
         }
         j->worker = -1;
     }
-    w->alive = 0;
-    w->busy = 0;
-    w->in_use = 0;
+    memset(w, 0, sizeof *w);
 }
 
 /* SUBMIT <timeout> <priority> <command...> */
@@ -205,7 +252,7 @@ static void handle_submit(int fd, char *args)
     if (rc == 0)
         send_line(fd, "OK %s", id);                        /* then answer */
     else
-        send_line(fd, "ERR journal write failed, job not accepted");
+        send_line(fd, "ERR job not accepted");
 }
 
 static void handle_status(int fd, const char *id)
@@ -225,11 +272,11 @@ static void handle_status(int fd, const char *id)
         send_line(fd, "STATE %s %s", id, text);
 }
 
-/* RUNNING: tell the worker and wait for its REPORT, so that right after the
- * answer status says CANCELLED and the process is gone. */
+/* A successful reply for a running job needs a worker acknowledgement.
+ * A timeout or a lost reply is reported as an error to the caller. */
 static void handle_cancel(int fd, const char *id)
 {
-    enum { A_UNKNOWN, A_CANCELLED, A_FINISHED, A_FAILED } answer;
+    enum { A_UNKNOWN, A_CANCELLED, A_FINISHED, A_UNCONFIRMED } answer;
     Job *j;
 
     pthread_mutex_lock(&table_lock);
@@ -238,26 +285,36 @@ static void handle_cancel(int fd, const char *id)
         answer = A_UNKNOWN;
     } else if (state_is_final(j->state)) {
         answer = A_FINISHED;
+    } else if (j->state == ST_QUEUED) {
+        finish_job(j, ST_CANCELLED, 0, "", 0);
+        answer = A_CANCELLED;
     } else {
-        if (j->state == ST_RUNNING && j->worker >= 0 &&
-            workers[j->worker].alive) {
-            struct timespec deadline;
+        struct timespec deadline;
+        int sent = 0;
 
-            send_line(workers[j->worker].fd, "CANCEL %s", id);
-            clock_gettime(CLOCK_REALTIME, &deadline);
-            deadline.tv_sec += CANCEL_WAIT_SECONDS;
-            while (j->state == ST_RUNNING)
-                if (pthread_cond_timedwait(&table_changed, &table_lock,
-                                           &deadline) == ETIMEDOUT)
-                    break;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += CANCEL_WAIT_SECONDS;
+        j->cancel_pending = 1;
+        while (j->state == ST_RUNNING && j->worker >= 0) {
+            Worker *w = &workers[j->worker];
+
+            if (!sent && w->alive && !w->sending) {
+                send_worker(w, j, 1);
+                sent = 1;
+                /* A concurrent REPORT may have freed a slot during send. */
+                dispatch();
+                continue;
+            }
+            if (pthread_cond_timedwait(&table_changed, &table_lock,
+                                       &deadline) != 0)
+                break;
         }
-        if (j->state == ST_CANCELLED)
+        if (j->cancel_pending)
+            answer = A_UNCONFIRMED;
+        else if (j->state == ST_CANCELLED)
             answer = A_CANCELLED;
-        else if (state_is_final(j->state))
-            answer = A_FINISHED;        /* it ended on its own first */
-        else                            /* QUEUED, or a worker that is silent */
-            answer = finish_job(j, ST_CANCELLED, 0, "", 0) == 0 ?
-                     A_CANCELLED : A_FAILED;
+        else
+            answer = A_FINISHED;
     }
     pthread_mutex_unlock(&table_lock);
 
@@ -265,7 +322,7 @@ static void handle_cancel(int fd, const char *id)
     case A_UNKNOWN:   send_line(fd, "UNKNOWN %s", id); break;
     case A_CANCELLED: send_line(fd, "CANCELLED %s", id); break;
     case A_FINISHED:  send_line(fd, "FINISHED %s", id); break;
-    default:          send_line(fd, "ERR journal write failed"); break;
+    default:          send_line(fd, "ERR cancellation unconfirmed"); break;
     }
 }
 
@@ -294,38 +351,34 @@ static void handle_fetch(int fd, const char *id)
         send_line(fd, "NOTFINISHED %s", id);
         return;
     }
-    {
-        int ofd = open(path, O_RDONLY);
-        struct stat sb;
-
-        if (ofd >= 0 && fstat(ofd, &sb) == 0 && sb.st_size > 0) {
-            len = (size_t)sb.st_size;
-            if (len > OUTPUT_LIMIT)
-                len = OUTPUT_LIMIT;
-            buf = malloc(len);
-            if (buf == NULL) {
-                len = 0;
-            } else {                     /* loop: a short read or EINTR must
-                                          * not silently drop the output */
-                size_t got = 0;
-                while (got < len) {
-                    ssize_t r = read(ofd, buf + got, len - got);
-                    if (r > 0)
-                        got += (size_t)r;
-                    else if (r < 0 && errno == EINTR)
-                        continue;
-                    else
-                        break;           /* EOF or hard error */
-                }
-                len = got;
-            }
-        }
-        if (ofd >= 0)
-            close(ofd);
+    /* Verify the entire result before announcing its length. An empty file
+     * is valid, but a missing or unreadable result must never look empty. */
+    int ofd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    struct stat sb;
+    reader file;
+    if (ofd < 0)
+        goto unavailable;
+    if (fstat(ofd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+        sb.st_size < 0 || sb.st_size > OUTPUT_LIMIT)
+        goto unavailable;
+    len = (size_t)sb.st_size;
+    if (len > 0) {
+        buf = malloc(len);
+        reader_init(&file, ofd);
+        if (buf == NULL || read_exact(&file, buf, len) != 0)
+            goto unavailable;
     }
+    close(ofd);
     if (send_line(fd, "OUTPUT %s %zu", id, len) == 0 && len > 0)
         write_all(fd, buf, len);
     free(buf);
+    return;
+
+unavailable:
+    if (ofd >= 0)
+        close(ofd);
+    free(buf);
+    send_line(fd, "ERR output unavailable");
 }
 
 static void serve_client(int fd, char *line)
@@ -340,6 +393,37 @@ static void serve_client(int fd, char *line)
         handle_fetch(fd, line + 6);
     else
         send_line(fd, "ERR unknown request");
+}
+
+/* The worker refused to start this job. Avoid a RUN/BUSY loop:
+ * wait for another completion, or retire an idle, unusable worker. */
+static int handle_busy(int idx, const char *id)
+{
+    Worker *w = &workers[idx];
+    Job *j;
+    int retire = 0;
+
+    pthread_mutex_lock(&table_lock);
+    j = job_find(id);
+    if (j != NULL && j->worker == idx && j->state == ST_RUNNING) {
+        if (j->cancel_pending) {
+            finish_job(j, ST_CANCELLED, 0, "", 0);
+            j->cancel_pending = 0;      /* BUSY confirms it never started */
+        } else if (record_state(j, ST_QUEUED, 0) != 0) {
+            persistence_failure();
+        }
+        j->worker = -1;
+        w->busy--;
+        w->paused = 1;
+        if (w->busy == 0) {
+            w->alive = 0;
+            retire = 1;
+        }
+        fprintf(stderr, "server: worker %d refused job %s\n", w->num, id);
+        dispatch();
+    }
+    pthread_mutex_unlock(&table_lock);
+    return retire ? -1 : 0;
 }
 
 /* REPORT <id> <length> <state words>, then <length> raw bytes */
@@ -371,8 +455,10 @@ static int handle_report(int idx, reader *r, char *args)
     if (j != NULL && j->worker == idx) {
         if (j->state == ST_RUNNING)
             finish_job(j, st, code, buf, (size_t)len);
+        j->cancel_pending = 0;
         j->worker = -1;
         workers[idx].busy--;
+        workers[idx].paused = 0;
         dispatch();
     } else {
         fprintf(stderr, "server: worker %d reported %s, which it does not "
@@ -392,6 +478,8 @@ static void serve_worker(int fd, reader *r, const char *hello)
         send_line(fd, "ERR usage: HELLO <K>");
         return;
     }
+    /* A stalled peer must not pin a writer through the cancel window. */
+    set_send_timeout(fd, 1);
     pthread_mutex_lock(&table_lock);
     for (idx = 0; idx < MAX_WORKERS && workers[idx].in_use; idx++)
         ;
@@ -416,6 +504,9 @@ static void serve_worker(int fd, reader *r, const char *hello)
     while (read_line(r, line, sizeof line) == 1) {
         if (strncmp(line, "REPORT ", 7) == 0) {
             if (handle_report(idx, r, line + 7) != 0)
+                break;
+        } else if (strncmp(line, "BUSY ", 5) == 0) {
+            if (handle_busy(idx, line + 5) != 0)
                 break;
         } else {
             fprintf(stderr, "server: worker %d sent: %.60s\n", num, line);
@@ -474,6 +565,11 @@ int main(int argc, char **argv)
 
     if (mkdir(OUT_DIR, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "server: cannot create %s/: %s\n", OUT_DIR, strerror(errno));
+        return 1;
+    }
+    struct stat out_stat;
+    if (stat(OUT_DIR, &out_stat) != 0 || !S_ISDIR(out_stat.st_mode)) {
+        fprintf(stderr, "server: %s must be a directory\n", OUT_DIR);
         return 1;
     }
     if (recovery_start(JOURNAL_PATH) != 0) {

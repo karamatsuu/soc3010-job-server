@@ -2,7 +2,7 @@
 name: check
 on:
   push:
-    branches: [main]
+    branches: [main, fix/worker-checks]
   pull_request:
 
 jobs:
@@ -25,6 +25,17 @@ jobs:
         run: |
           command -v nc || sudo apt-get install -y netcat-openbsd
           sh tests/check.sh
+      - name: Worker startup, timeout range and output under load
+        if: ${{ !cancelled() }}
+        run: make worker-test
+      - name: Output failures and journal recovery
+        if: ${{ !cancelled() }}
+        run: make storage-test
       - name: logs on failure
         if: failure()
-        run: for f in /tmp/check.*/*.log; do echo "== $f"; tail -n 40 "$f"; done
+        run: |
+          for f in /tmp/check.*/*.log; do
+            [ -f "$f" ] || continue
+            echo "== $f"
+            tail -n 40 "$f"
+          done

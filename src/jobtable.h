@@ -8,7 +8,8 @@
 
 #include "proto.h"
 
-#define MAX_JOBS 10000000
+#define MAX_JOBS 1000000    /* same bound on new submissions and replay */
+#define APPLY_NOMEM (-2)
 
 typedef struct {
     int     n;          /* id T<TEAM>-<n>; also the submit order */
@@ -18,13 +19,14 @@ typedef struct {
     jstate  state;
     int     code;
     int     worker;     /* not journaled: slot holding the job, or -1 */
+    int     cancel_pending; /* a running job is awaiting a cancellation report */
     time_t  queued_at;  /* not journaled: for aging */
 } Job;
 
 extern pthread_mutex_t table_lock;
 extern pthread_cond_t  table_changed;
 
-int   apply(const char *line);                  /* 0 applied, -1 skipped */
+int   apply(const char *line);        /* 0 applied, -1 malformed, APPLY_NOMEM fatal */
 int   legal_transition(jstate from, jstate to);
 Job  *job_find(const char *id);
 Job  *job_at(int n);
