@@ -20,6 +20,13 @@ job table on restart.
 | Durability and recovery | Arslan Djemilov (arslan15114) | `src/jobtable.[ch]`, `src/recovery.[ch]`, `src/journal.h` |
 | Operations and report | Muxammadsodiq Akbarov (duwniy) | `Makefile`, `tests/`, `report.pdf` |
 
+Muxammadsodiq Akbarov (duwniy) also wrote the project's initial server — the TCP
+listener, the accept loop, protocol parsing and command dispatch — on the
+`track-a-server` branch (commits `4e65902` "part 1: basic tcp listener", `cd73d77`
+"fixes", `5aa3239` "final version", Dec 2–4). During integration the team
+consolidated on the Details 1/2-compliant server, so that implementation stays on
+its branch rather than in `main`.
+
 The same table is section 6 of `report.pdf`; keep the two in step.
 
 ## Build and run
